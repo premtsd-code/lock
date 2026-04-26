@@ -1,0 +1,31 @@
+{
+    "name": "premtsd-code/lock",
+    "description": "A distributed lock library for PHP (development preview of the upcoming utopia-php/lock package)",
+    "type": "library",
+    "keywords": ["php", "utopia", "lock", "mutex", "distributed", "redis"],
+    "license": "MIT",
+    "minimum-stability": "stable",
+    "scripts": {
+        "check": "./vendor/bin/phpstan analyse --level 8 src tests",
+        "lint": "./vendor/bin/pint --test",
+        "format": "./vendor/bin/pint",
+        "test": "./vendor/bin/phpunit --configuration phpunit.xml tests"
+    },
+    "autoload": {
+        "psr-4": {"Utopia\\Lock\\": "src/Lock"}
+    },
+    "autoload-dev": {
+        "psr-4": {"Utopia\\Tests\\": "tests/Lock"}
+    },
+    "require": {
+        "php": ">=8.1"
+    },
+    "suggest": {
+        "ext-redis": "Required for Utopia\\Lock\\Adapter\\Redis"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^9.5",
+        "phpstan/phpstan": "^1.12",
+        "laravel/pint": "1.2.*"
+    }
+}
