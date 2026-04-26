@@ -121,7 +121,8 @@ getName(): string
 
 ### Adapters
 
-- `Utopia\Lock\Adapter\Redis` — `SET NX PX` + Lua compare-and-delete release. Sub-second TTLs supported.
+- `Utopia\Lock\Adapter\Redis` — `SET NX PX` + Lua compare-and-delete release. Sub-second TTLs supported. Single-instance.
+- `Utopia\Lock\Adapter\RedLock` — antirez's RedLock algorithm across N **independent** Redis instances. Quorum-based acquire/release with clock-drift compensation. See [RedLock topology requirements](#redlock-topology-requirements) below.
 - `Utopia\Lock\Adapter\None` — no-op, always grants.
 
 ### Exceptions
@@ -146,6 +147,64 @@ The library does not impose timeouts on the underlying Redis client. If the clie
 ### Backend failover
 
 Operators should expect `LockAcquireException` during cache-backend failover (e.g. Dragonfly leader transition, Redis sentinel takeover). The adapter does not auto-retry on these — consumers decide whether to retry, fail-open, or surface the error. The `dbLock` factory pattern documented above is the recommended shape.
+
+### RedLock topology requirements
+
+`Adapter\RedLock` implements antirez's RedLock algorithm. It is **only correct** when the configured Redis instances are **truly independent** — different hosts, different networks, different power supplies, ideally different availability zones. Replicas of a single primary, sentinel-managed clusters with a single logical endpoint, or Dragonfly clusters with HA failover all share failure modes and offer no quorum guarantee.
+
+Use `Adapter\RedLock` only if **all** of these are true:
+
+1. You can provision N (recommended 5; minimum 3) independent Redis instances.
+2. Your use case can't tolerate the brief overlap window during single-instance HA failover (typical: financial state transitions, leader election that must not split-brain).
+3. You're paying the cost: every acquire/release sends N round-trips, and acquire latency is bounded by the slowest quorum response.
+
+Configuration:
+
+```php
+use Utopia\Lock\Adapter\RedLock as RedLockAdapter;
+
+$clients = [];
+foreach (['redis-a:6379', 'redis-b:6379', 'redis-c:6379', 'redis-d:6379', 'redis-e:6379'] as $host) {
+    [$h, $p] = explode(':', $host);
+    $client = new \Redis();
+    $client->connect($h, (int) $p);
+    // Short read timeout per instance: a slow node must not drag elapsed time
+    // over the TTL budget. 50-100ms is typical for same-region instances.
+    $client->setOption(\Redis::OPT_READ_TIMEOUT, 0.05);
+    $clients[] = $client;
+}
+
+$lock = new Lock(new RedLockAdapter($clients), 'resource:42', 5.0);
+```
+
+When NOT to use RedLock: a single Redis cluster with built-in HA (Sentinel, Dragonfly with replicas, ElastiCache cluster mode) is **not** a RedLock-compatible topology. Use `Adapter\Redis` against the cluster's endpoint and rely on the cluster's own failover. RedLock there adds complexity and cost without correctness benefit.
+
+#### Latency budget for RedLock
+
+Acquires are **sequential** across the configured clients. Plan worst-case elapsed time as `N × per_instance_timeout`. The validity window after acquire is:
+
+```
+validity_ms = ttl_ms - elapsed_ms - drift_ms
+drift_ms    = ttl_ms × 0.01 + 2
+```
+
+Worked example, **N=5, per-instance timeout 50ms, TTL 1000ms**:
+
+```
+worst-case elapsed = 5 × 50  = 250 ms
+drift              = 1000 × 0.01 + 2 = 12 ms
+validity           = 1000 - 250 - 12 = 738 ms   ✓ usable
+```
+
+Worked example, **same N and timeout, TTL 200ms**:
+
+```
+worst-case elapsed = 250 ms
+drift              = 200 × 0.01 + 2 = 4 ms
+validity           = 200 - 250 - 4 = -54 ms     ✗ acquire always fails
+```
+
+Sub-second TTLs are unsafe under sequential acquire. **Use TTLs ≥ 1 second with RedLock.** For sub-second locks, use `Adapter\Redis` against a single instance instead.
 
 ## Development
 

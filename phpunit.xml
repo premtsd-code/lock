@@ -12,6 +12,7 @@
         <testsuite name="Application Test Suite">
             <file>./tests/Lock/NoneTest.php</file>
             <file>./tests/Lock/RedisTest.php</file>
+            <file>./tests/Lock/RedLockTest.php</file>
         </testsuite>
     </testsuites>
 </phpunit>

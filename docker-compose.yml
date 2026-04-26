@@ -12,10 +12,35 @@ services:
       - ./tests:/usr/src/code/tests
     depends_on:
       - redis
+      - redlock-1
+      - redlock-2
+      - redlock-3
 
   redis:
     image: redis:7-alpine
     container_name: lock-redis
+    networks:
+      - lock
+
+  # Three independent Redis instances for RedLockTest. In production a RedLock
+  # deployment would use 5 instances on different hosts/networks/power; for the
+  # test environment, 3 separate containers are sufficient to exercise quorum
+  # logic (quorum = 2, can tolerate 1 instance down).
+  redlock-1:
+    image: redis:7-alpine
+    container_name: lock-redlock-1
+    networks:
+      - lock
+
+  redlock-2:
+    image: redis:7-alpine
+    container_name: lock-redlock-2
+    networks:
+      - lock
+
+  redlock-3:
+    image: redis:7-alpine
+    container_name: lock-redlock-3
     networks:
       - lock
 
