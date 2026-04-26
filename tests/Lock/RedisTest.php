@@ -5,6 +5,7 @@ namespace Utopia\Tests;
 use Redis;
 use Utopia\Lock\Adapter;
 use Utopia\Lock\Adapter\Redis as RedisAdapter;
+use Utopia\Lock\Exception\LockAcquireException;
 use Utopia\Lock\Lock;
 
 class RedisTest extends Base
@@ -148,5 +149,86 @@ class RedisTest extends Base
     public function testGetName(): void
     {
         $this->assertSame('redis', $this->adapter()->getName());
+    }
+
+    public function testSynchronizedTimeoutThrowsLockAcquireException(): void
+    {
+        $key = $this->key();
+        $held = new Lock($this->adapter(), $key, 5.0);
+        $other = new Lock($this->adapter(), $key, 5.0);
+
+        $this->assertTrue($held->acquire());
+
+        $callbackRan = false;
+        $thrown = null;
+        try {
+            $other->synchronized(
+                function () use (&$callbackRan) {
+                    $callbackRan = true;
+                },
+                blocking: true,
+                waitTimeout: 0.2,
+                retryDelay: 0.05,
+            );
+        } catch (LockAcquireException $e) {
+            $thrown = $e;
+        }
+
+        $held->release();
+
+        $this->assertFalse($callbackRan, 'Callback must not run when acquire times out');
+        $this->assertInstanceOf(LockAcquireException::class, $thrown);
+        $this->assertStringContainsString($key, $thrown->getMessage());
+    }
+
+    public function testDestructorSwallowsBackendErrors(): void
+    {
+        // Custom adapter that throws on delete — simulates Redis being
+        // unreachable when the destructor tries to clean up. The destructor's
+        // try/catch must swallow this; PHP must NOT surface the exception
+        // during garbage collection.
+        $adapter = new class implements Adapter
+        {
+            public bool $deleteCalled = false;
+
+            public function save(string $key, float $ttl): ?string
+            {
+                return 'fake-token';
+            }
+
+            public function delete(string $key, string $token): bool
+            {
+                $this->deleteCalled = true;
+                throw new \RedisException('Redis unreachable');
+            }
+
+            public function extend(string $key, string $token, float $ttl): bool
+            {
+                return true;
+            }
+
+            public function exists(string $key, string $token): bool
+            {
+                return true;
+            }
+
+            public function getRemainingTtl(string $key, string $token): ?float
+            {
+                return null;
+            }
+
+            public function getName(): string
+            {
+                return 'throwing';
+            }
+        };
+
+        $lock = new Lock($adapter, 'lock-test:destructor-error:'.uniqid(), 5.0);
+        $this->assertTrue($lock->acquire());
+
+        // Triggers __destruct(); the test passes iff no exception escapes.
+        unset($lock);
+
+        $this->assertTrue($adapter->deleteCalled, 'Destructor should attempt cleanup');
     }
 }

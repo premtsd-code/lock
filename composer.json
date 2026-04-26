@@ -1,6 +1,6 @@
 {
     "name": "premtsd-code/lock",
-    "description": "A distributed lock library for PHP (development preview of the upcoming utopia-php/lock package)",
+    "description": "A distributed lock library for PHP, part of the Utopia framework",
     "type": "library",
     "keywords": ["php", "utopia", "lock", "mutex", "distributed", "redis"],
     "license": "MIT",

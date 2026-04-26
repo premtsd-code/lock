@@ -119,4 +119,11 @@ abstract class Base extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         new Lock($this->adapter(), 'x', 0.0);
     }
+
+    public function testGetRemainingLifetimeNullWhenNotAcquired(): void
+    {
+        $lock = new Lock($this->adapter(), $this->key(), 5.0);
+
+        $this->assertNull($lock->getRemainingLifetime());
+    }
 }

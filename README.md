@@ -1,6 +1,6 @@
 # Lock
 
-A distributed lock library for PHP — development preview of the upcoming `utopia-php/lock` package. Published as `premtsd-code/lock` until the final name is available.
+A distributed lock library for PHP, part of the Utopia framework. Published as `premtsd-code/lock` until the package moves to its final `utopia-php/lock` home.
 
 ## Install
 
@@ -128,6 +128,24 @@ getName(): string
 
 - `LockAcquireException` — hard acquire failure or `synchronized` wait-timeout. (Contention on a non-blocking `acquire` returns `false`, does not throw.)
 - `LockReleaseException` — hard release/refresh failure, or refresh after ownership loss.
+
+## Production guidance
+
+### Minimum recommended TTL
+
+The Redis adapter uses `PX` internally so sub-second TTLs are technically supported, but under a saturated cache cluster — especially during failover or maintenance — command execution can drift 50-200ms. **Set TTLs to at least 1 second in production** to absorb that jitter. Sub-second TTLs are intended for tests and tightly-controlled benchmarks, not contended production paths.
+
+### Connection pool behavior
+
+The library does not impose timeouts on the underlying Redis client. If the client's connection pool is exhausted, `acquire()` will block for as long as the pool takes to provide a slot — *in addition to* any configured `waitTimeout`. Consumers running under coroutine-based runtimes (Swoole, ReactPHP) should configure pool-level timeouts on the Redis client passed to the adapter.
+
+### Coroutine and thread safety
+
+`Lock` instances hold ownership state (`$token`) in a single field. They are **not safe to share across coroutines or threads**. Each critical section must construct its own `Lock`. For request-scoped frameworks, build via a factory inside the request scope; for Swoole/coroutine code, build per-coroutine.
+
+### Backend failover
+
+Operators should expect `LockAcquireException` during cache-backend failover (e.g. Dragonfly leader transition, Redis sentinel takeover). The adapter does not auto-retry on these — consumers decide whether to retry, fail-open, or surface the error. The `dbLock` factory pattern documented above is the recommended shape.
 
 ## Development
 

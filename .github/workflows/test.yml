@@ -4,11 +4,13 @@ on: [pull_request]
 
 jobs:
   tests:
-    name: Tests
+    name: "Tests (${{ matrix.backend }})"
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         php-versions: ['8.1', '8.2', '8.3']
+        backend: ['redis', 'dragonfly']
 
     steps:
       - name: Checkout repository
@@ -21,5 +23,25 @@ jobs:
           docker compose up -d
           sleep 5
 
+      - name: Start Dragonfly
+        if: matrix.backend == 'dragonfly'
+        run: |
+          docker run -d --name lock-dragonfly --network lock_lock \
+            docker.dragonflydb.io/dragonflydb/dragonfly:latest --logtostderr
+          # Wait for readiness
+          for i in {1..30}; do
+            docker exec lock-dragonfly redis-cli ping 2>/dev/null | grep -q PONG && break
+            sleep 1
+          done
+
       - name: Run Tests
-        run: docker compose exec -T tests vendor/bin/phpunit --configuration phpunit.xml tests
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          if [ "$BACKEND" = "dragonfly" ]; then
+            docker compose exec -T -e REDIS_HOST=lock-dragonfly tests \
+              vendor/bin/phpunit --configuration phpunit.xml tests
+          else
+            docker compose exec -T tests \
+              vendor/bin/phpunit --configuration phpunit.xml tests
+          fi

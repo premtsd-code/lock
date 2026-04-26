@@ -8,6 +8,17 @@ use Throwable;
 use Utopia\Lock\Exception\LockAcquireException;
 use Utopia\Lock\Exception\LockReleaseException;
 
+/**
+ * Distributed lock with single-instance Redis (or compatible) backend.
+ *
+ * Lock instances are NOT safe to share across coroutines or threads. Each
+ * critical section must construct its own Lock — sharing instances across
+ * concurrent contexts can result in one caller's release() operating on
+ * another caller's acquired token.
+ *
+ * For request-scoped frameworks, build Locks via a factory inside the
+ * request scope. For Swoole/coroutine code, build per-coroutine.
+ */
 final class Lock
 {
     private Adapter $adapter;
@@ -22,7 +33,7 @@ final class Lock
 
     private ?Closure $logger = null;
 
-    public function __construct(Adapter $adapter, string $key, float $ttl = 600.0)
+    public function __construct(Adapter $adapter, string $key, float $ttl = 30.0)
     {
         if ($key === '') {
             throw new InvalidArgumentException('Lock key must not be empty');
@@ -74,14 +85,18 @@ final class Lock
                 return false;
             }
 
-            if (microtime(true) >= $deadline) {
+            $remaining = $deadline - microtime(true);
+            if ($remaining <= 0) {
                 $this->log("Timed out acquiring {$this->key} after {$waitTimeout}s");
 
                 return false;
             }
 
-            $this->log("Conflict on {$this->key}, retrying in {$retryDelay}s");
-            usleep(max(1, (int) round($retryDelay * 1_000_000)));
+            // Clamp to remaining budget so the last iteration doesn't overshoot
+            // waitTimeout by up to retryDelay.
+            $sleep = min($retryDelay, $remaining);
+            $this->log("Conflict on {$this->key}, retrying in {$sleep}s");
+            usleep(max(1, (int) round($sleep * 1_000_000)));
         }
     }
 
@@ -103,15 +118,19 @@ final class Lock
             return false;
         }
 
-        $token = $this->token;
-        $this->token = null;
-        $this->acquiredAt = null;
-
+        // Keep local state set until delete() returns: if the call throws on a
+        // transient backend error, the destructor (or a caller-side retry) can
+        // still re-attempt with the same token. The Lua compare-and-delete
+        // makes a re-attempt safe — the second call is a no-op if the first
+        // actually succeeded server-side.
         try {
-            $released = $this->adapter->delete($this->key, $token);
+            $released = $this->adapter->delete($this->key, $this->token);
         } catch (Throwable $e) {
             throw new LockReleaseException("Failed to release lock {$this->key}: {$e->getMessage()}", 0, $e);
         }
+
+        $this->token = null;
+        $this->acquiredAt = null;
 
         if (! $released) {
             $this->log("Lock {$this->key} was no longer held when releasing");
@@ -168,8 +187,10 @@ final class Lock
     }
 
     /**
-     * Estimated locally from acquisition time. Does not round-trip the backend.
-     * For an authoritative answer, use getRemainingLifetime().
+     * Local TTL estimate based on acquisition time. Does not round-trip the
+     * backend and may diverge from server-side reality if local and Redis
+     * clocks drift, or if the lock was taken over server-side. For an
+     * authoritative answer, use getRemainingLifetime().
      */
     public function isExpired(): bool
     {
@@ -201,7 +222,7 @@ final class Lock
      * @param  Closure(): T  $fn
      * @return T
      */
-    public function synchronized(Closure $fn, bool $blocking = true, float $waitTimeout = 300.0, float $retryDelay = 1.0): mixed
+    public function synchronized(Closure $fn, bool $blocking = true, float $waitTimeout = 10.0, float $retryDelay = 0.1): mixed
     {
         if (! $this->acquire($blocking, $waitTimeout, $retryDelay)) {
             throw new LockAcquireException("Failed to acquire lock {$this->key} within {$waitTimeout}s");
@@ -240,11 +261,17 @@ final class Lock
 
     public function __destruct()
     {
-        if ($this->token === null) {
+        $token = $this->token;
+        if ($token === null) {
             return;
         }
+        // Surface unreleased locks: a non-null token at destruct time means
+        // the holder didn't call release(). Some baseline rate is normal
+        // (handler exceptions, worker recycle); a sustained rate from one
+        // call site indicates a missing release().
+        $this->log("Lock {$this->key} cleaned up by destructor (release() not called)");
         try {
-            $this->adapter->delete($this->key, $this->token);
+            $this->adapter->delete($this->key, $token);
         } catch (Throwable) {
             // best-effort cleanup on shutdown
         }
